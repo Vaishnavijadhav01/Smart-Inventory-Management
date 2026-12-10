@@ -1,0 +1,2557 @@
+
+import { useState, useEffect } from 'react';
+import './App.css';
+import * as XLSX from 'xlsx';
+
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  PieChart,
+  Pie,
+  Cell,
+  Legend
+} from 'recharts';
+
+const API_URL = 'http://localhost:8080/api/products';
+const TRANSACTION_API_URL = 'http://localhost:8080/api/transactions';
+
+function App() {
+  const [products, setProducts] = useState([]);
+  const [transactions, setTransactions] = useState([]);
+
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState('');
+  const [stock, setStock] = useState('');
+
+  const [search, setSearch] = useState('');
+  const [filter, setFilter] = useState('All');
+  const [sortOption, setSortOption] = useState('name-asc');
+
+  const [editingId, setEditingId] = useState(null);
+
+  const [restockingId, setRestockingId] = useState(null);
+  const [restockQuantity, setRestockQuantity] = useState('');
+
+  const [reducingId, setReducingId] = useState(null);
+  const [reduceQuantity, setReduceQuantity] = useState('');
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const [transactionLoading, setTransactionLoading] = useState(true);
+  const [transactionError, setTransactionError] = useState('');
+
+  useEffect(() => {
+    fetchProducts();
+    fetchTransactions();
+  }, []);
+
+  // Fetch all products
+  const fetchProducts = async () => {
+    try {
+      setLoading(true);
+      setError('');
+
+      const response = await fetch(API_URL);
+
+      if (!response.ok) {
+        throw new Error('Unable to fetch products.');
+      }
+
+      const data = await response.json();
+      setProducts(data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Fetch transaction history
+  const fetchTransactions = async () => {
+    try {
+      setTransactionLoading(true);
+      setTransactionError('');
+
+      const response = await fetch(TRANSACTION_API_URL);
+
+      if (!response.ok) {
+        throw new Error('Unable to fetch transaction history.');
+      }
+
+      const data = await response.json();
+      setTransactions(data);
+    } catch (err) {
+      setTransactionError(err.message);
+    } finally {
+      setTransactionLoading(false);
+    }
+  };
+
+  // Get stock status
+  const getStatus = (quantity) => {
+    if (quantity === 0) return 'Out of Stock';
+    if (quantity <= 10) return 'Low Stock';
+    return 'Available';
+  };
+
+  const getStatusClass = (quantity) => {
+    return getStatus(quantity).toLowerCase().replaceAll(' ', '-');
+  };
+
+  // Format date
+  const formatDate = (dateValue) => {
+    if (!dateValue) return '-';
+
+    const date = new Date(dateValue);
+
+    if (Number.isNaN(date.getTime())) return '-';
+
+    return date.toLocaleString();
+  };
+
+  // Reset product form
+  const resetForm = () => {
+    setName('');
+    setCategory('');
+    setStock('');
+    setEditingId(null);
+  };
+
+  // Add or update product
+  const saveProduct = async (e) => {
+    e.preventDefault();
+
+    if (!name.trim() || !category.trim() || stock === '') {
+      alert('Please fill all product details.');
+      return;
+    }
+
+    const quantity = Number(stock);
+
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      alert('Stock must be a whole number greater than or equal to zero.');
+      return;
+    }
+
+    const productData = {
+      name: name.trim(),
+      category: category.trim(),
+      quantity
+    };
+
+    try {
+      const url = editingId
+        ? `${API_URL}/${editingId}`
+        : API_URL;
+
+      const method = editingId ? 'PUT' : 'POST';
+
+      const response = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(productData)
+      });
+
+      if (!response.ok) {
+        throw new Error('Unable to save product.');
+      }
+
+      await fetchProducts();
+
+      alert(
+        editingId
+          ? 'Product updated successfully!'
+          : 'Product added successfully!'
+      );
+
+      resetForm();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  // Edit product
+  const editProduct = (product) => {
+    setName(product.name);
+    setCategory(product.category);
+    setStock(String(product.quantity));
+    setEditingId(product.id);
+
+    setRestockingId(null);
+    setReducingId(null);
+
+    window.scrollTo({
+      top: 0,
+      behavior: 'smooth'
+    });
+  };
+
+  // Delete product
+  const deleteProduct = async (id) => {
+    const confirmed = window.confirm(
+      'Are you sure you want to delete this product?'
+    );
+
+    if (!confirmed) return;
+
+    try {
+      const response = await fetch(`${API_URL}/${id}`, {
+        method: 'DELETE'
+      });
+
+      if (!response.ok) {
+        throw new Error('Unable to delete product.');
+      }
+
+      setProducts((previousProducts) =>
+        previousProducts.filter((product) => product.id !== id)
+      );
+
+      if (editingId === id) resetForm();
+      if (restockingId === id) setRestockingId(null);
+      if (reducingId === id) setReducingId(null);
+
+      await fetchTransactions();
+
+      alert('Product deleted successfully!');
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  // Open restock form
+  const openRestockForm = (product) => {
+    setRestockingId(product.id);
+    setRestockQuantity('');
+    setReducingId(null);
+    setEditingId(null);
+  };
+
+  // Cancel restock
+  const cancelRestock = () => {
+    setRestockingId(null);
+    setRestockQuantity('');
+  };
+
+  // Restock product
+  const restockProduct = async (e, product) => {
+    e.preventDefault();
+
+    const additionalStock = Number(restockQuantity);
+
+    if (!Number.isInteger(additionalStock) || additionalStock <= 0) {
+      alert('Please enter a valid positive whole number.');
+      return;
+    }
+
+    const updatedProduct = {
+      name: product.name,
+      category: product.category,
+      quantity: product.quantity + additionalStock
+    };
+
+    try {
+      const response = await fetch(`${API_URL}/${product.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(updatedProduct)
+      });
+
+      if (!response.ok) {
+        throw new Error('Unable to restock product.');
+      }
+
+      await fetchProducts();
+      await fetchTransactions();
+
+      cancelRestock();
+
+      alert('Stock added successfully!');
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  // Open reduce stock form
+  const openReduceForm = (product) => {
+    setReducingId(product.id);
+    setReduceQuantity('');
+    setRestockingId(null);
+    setEditingId(null);
+  };
+
+  // Cancel reduce stock
+  const cancelReduce = () => {
+    setReducingId(null);
+    setReduceQuantity('');
+  };
+
+  // Reduce product stock
+  const reduceProductStock = async (e, product) => {
+    e.preventDefault();
+
+    const quantityToReduce = Number(reduceQuantity);
+
+    if (!Number.isInteger(quantityToReduce) || quantityToReduce <= 0) {
+      alert('Please enter a valid positive whole number.');
+      return;
+    }
+
+    if (quantityToReduce > product.quantity) {
+      alert('You cannot reduce more stock than available.');
+      return;
+    }
+
+    const updatedProduct = {
+      name: product.name,
+      category: product.category,
+      quantity: product.quantity - quantityToReduce
+    };
+
+    try {
+      const response = await fetch(`${API_URL}/${product.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(updatedProduct)
+      });
+
+      if (!response.ok) {
+        throw new Error('Unable to reduce stock.');
+      }
+
+      await fetchProducts();
+      await fetchTransactions();
+
+      cancelReduce();
+
+      alert('Stock reduced successfully!');
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  // Export inventory to Excel
+  const exportInventory = () => {
+    if (products.length === 0) {
+      alert('No products available to export!');
+      return;
+    }
+
+    const exportData = products.map((product) => ({
+      'Product ID': product.id,
+      'Product Name': product.name,
+      'Category': product.category,
+      'Stock Quantity': product.quantity,
+      'Stock Status': getStatus(product.quantity)
+    }));
+
+    const worksheet = XLSX.utils.json_to_sheet(exportData);
+    const workbook = XLSX.utils.book_new();
+
+    XLSX.utils.book_append_sheet(
+      workbook,
+      worksheet,
+      'Inventory'
+    );
+
+    XLSX.writeFile(workbook, 'Inventory_Report.xlsx');
+
+    alert('Inventory exported successfully!');
+  };
+
+  // Export transaction history to Excel
+  const exportTransactions = () => {
+    if (transactions.length === 0) {
+      alert('No transaction history available to export!');
+      return;
+    }
+
+    const exportData = transactions.map((transaction) => ({
+      'Transaction ID': transaction.id,
+      'Product ID': transaction.productId,
+      'Product Name': transaction.productName,
+      'Transaction Type': transaction.transactionType,
+      'Quantity Changed': transaction.quantityChanged,
+      'Previous Stock': transaction.previousQuantity,
+      'New Stock': transaction.newQuantity,
+      'Date & Time': formatDate(transaction.transactionDate)
+    }));
+
+    const worksheet = XLSX.utils.json_to_sheet(exportData);
+    const workbook = XLSX.utils.book_new();
+
+    XLSX.utils.book_append_sheet(
+      workbook,
+      worksheet,
+      'Transaction History'
+    );
+
+    XLSX.writeFile(
+      workbook,
+      'Inventory_Transaction_Report.xlsx'
+    );
+
+    alert('Transaction history exported successfully!');
+  };
+
+  // Search products
+  const searchedProducts = products.filter((product) => {
+    const searchValue = search.toLowerCase();
+
+    return (
+      product.name.toLowerCase().includes(searchValue) ||
+      product.category.toLowerCase().includes(searchValue)
+    );
+  });
+
+  // Filter products
+  const filteredProducts = searchedProducts.filter((product) => {
+    if (filter === 'All') return true;
+    return getStatus(product.quantity) === filter;
+  });
+
+  // Sort products
+  const displayedProducts = [...filteredProducts].sort((a, b) => {
+    switch (sortOption) {
+      case 'name-asc':
+        return a.name.localeCompare(b.name);
+      case 'name-desc':
+        return b.name.localeCompare(a.name);
+      case 'quantity-asc':
+        return a.quantity - b.quantity;
+      case 'quantity-desc':
+        return b.quantity - a.quantity;
+      default:
+        return 0;
+    }
+  });
+
+  // Dashboard statistics
+  const totalProducts = products.length;
+
+  const availableProducts = products.filter(
+    (product) => product.quantity > 10
+  ).length;
+
+  const lowStockProducts = products.filter(
+    (product) => product.quantity > 0 && product.quantity <= 10
+  );
+
+  const outOfStockProducts = products.filter(
+    (product) => product.quantity === 0
+  );
+
+  const lowStock = lowStockProducts.length;
+  const outOfStock = outOfStockProducts.length;
+
+  const totalStockQuantity = products.reduce(
+    (total, product) => total + product.quantity,
+    0
+  );
+
+  // Category summary
+  const categorySummary = Object.values(
+    products.reduce((summary, product) => {
+      const categoryName = product.category.trim();
+
+      if (!summary[categoryName]) {
+        summary[categoryName] = {
+          category: categoryName,
+          productCount: 0,
+          totalStock: 0
+        };
+      }
+
+      summary[categoryName].productCount += 1;
+      summary[categoryName].totalStock += product.quantity;
+
+      return summary;
+    }, {})
+  ).sort((a, b) => a.category.localeCompare(b.category));
+
+  // Analytics chart data
+  const categoryChartData = categorySummary.map((item) => ({
+    category: item.category,
+    stock: item.totalStock
+  }));
+
+  const productChartData = [...products]
+    .sort((a, b) => b.quantity - a.quantity)
+    .map((product) => ({
+      name: product.name,
+      stock: product.quantity
+    }));
+
+  const statusChartData = [
+    {
+      name: 'Available',
+      value: availableProducts,
+      color: '#16a34a'
+    },
+    {
+      name: 'Low Stock',
+      value: lowStock,
+      color: '#f59e0b'
+    },
+    {
+      name: 'Out of Stock',
+      value: outOfStock,
+      color: '#dc2626'
+    }
+  ];
+
+  return (
+    <div className="container">
+
+      <h1>Smart Inventory Management</h1>
+      <p className="subtitle">
+        Welcome to your Inventory Dashboard
+      </p>
+
+      {/* Inventory Overview */}
+      <h2>Inventory Overview</h2>
+
+      {loading ? (
+        <p>Loading inventory...</p>
+      ) : error ? (
+        <p className="alert-danger">{error}</p>
+      ) : (
+        <div className="dashboard">
+
+          <div className="card">
+            <h3>Total Products</h3>
+            <h2>{totalProducts}</h2>
+            <p>Products in inventory</p>
+          </div>
+
+          <div className="card">
+            <h3>Available Products</h3>
+            <h2>{availableProducts}</h2>
+            <p>Products with sufficient stock</p>
+          </div>
+
+          <div className="card">
+            <h3>Low Stock</h3>
+            <h2>{lowStock}</h2>
+            <p>Products need restocking</p>
+          </div>
+
+          <div className="card">
+            <h3>Out of Stock</h3>
+            <h2>{outOfStock}</h2>
+            <p>Products unavailable</p>
+          </div>
+
+          <div className="card">
+            <h3>Total Stock Quantity</h3>
+            <h2>{totalStockQuantity}</h2>
+            <p>Total units in inventory</p>
+          </div>
+
+        </div>
+      )}
+
+      {/* Dashboard Analytics */}
+      <h2>Dashboard Analytics</h2>
+
+      <div className="analytics-grid">
+
+        <div className="analytics-card">
+          <h3>Category-wise Stock Distribution</h3>
+
+          {loading ? (
+            <p>Loading chart...</p>
+          ) : categoryChartData.length === 0 ? (
+            <p>No category data available.</p>
+          ) : (
+            <ResponsiveContainer width="100%" height={300}>
+              <BarChart data={categoryChartData}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="category" />
+                <YAxis allowDecimals={false} />
+                <Tooltip />
+                <Legend />
+                <Bar
+                  dataKey="stock"
+                  name="Stock Quantity"
+                  fill="#3b82f6"
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+
+        <div className="analytics-card">
+          <h3>Product-wise Stock Comparison</h3>
+
+          {loading ? (
+            <p>Loading chart...</p>
+          ) : productChartData.length === 0 ? (
+            <p>No product data available.</p>
+          ) : (
+            <ResponsiveContainer width="100%" height={300}>
+              <BarChart data={productChartData}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="name" />
+                <YAxis allowDecimals={false} />
+                <Tooltip />
+                <Legend />
+                <Bar
+                  dataKey="stock"
+                  name="Stock Quantity"
+                  fill="#16a34a"
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+
+        <div className="analytics-card">
+          <h3>Inventory Status Distribution</h3>
+
+          {loading ? (
+            <p>Loading chart...</p>
+          ) : totalProducts === 0 ? (
+            <p>No inventory data available.</p>
+          ) : (
+            <ResponsiveContainer width="100%" height={300}>
+              <PieChart>
+                <Pie
+                  data={statusChartData}
+                  dataKey="value"
+                  nameKey="name"
+                  cx="50%"
+                  cy="50%"
+                  outerRadius={90}
+                  label
+                >
+                  {statusChartData.map((entry, index) => (
+                    <Cell
+                      key={`cell-${index}`}
+                      fill={entry.color}
+                    />
+                  ))}
+                </Pie>
+
+                <Tooltip />
+                <Legend />
+              </PieChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+
+      </div>
+
+      {/* Category-wise Inventory Summary */}
+      <h2>Category-wise Inventory Summary</h2>
+
+      <div className="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>Category</th>
+              <th>Total Products</th>
+              <th>Total Stock Quantity</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {categorySummary.length === 0 ? (
+              <tr>
+                <td colSpan="3">No category data available.</td>
+              </tr>
+            ) : (
+              categorySummary.map((item) => (
+                <tr key={item.category}>
+                  <td>{item.category}</td>
+                  <td>{item.productCount}</td>
+                  <td>{item.totalStock} Units</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Inventory Alerts */}
+      <h2>Inventory Alerts</h2>
+
+      <div className="alerts-container">
+        {outOfStockProducts.length === 0 &&
+        lowStockProducts.length === 0 ? (
+          <div className="alert-success">
+            All products have sufficient stock. No alerts!
+          </div>
+        ) : (
+          <>
+            {outOfStockProducts.map((product) => (
+              <div className="alert-danger" key={product.id}>
+                {product.name} is unavailable. Please restock immediately.
+              </div>
+            ))}
+
+            {lowStockProducts.map((product) => (
+              <div className="alert-warning" key={product.id}>
+                {product.name} has only {product.quantity} units remaining.
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+
+      {/* Add or Update Product */}
+      <h2>{editingId ? 'Update Product' : 'Add New Product'}</h2>
+
+      <form className="product-form" onSubmit={saveProduct}>
+
+        <input
+          type="text"
+          placeholder="Product Name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          required
+        />
+
+        <input
+          type="text"
+          placeholder="Category"
+          value={category}
+          onChange={(e) => setCategory(e.target.value)}
+          required
+        />
+
+        <input
+          type="number"
+          placeholder="Stock Quantity"
+          min="0"
+          step="1"
+          value={stock}
+          onChange={(e) => setStock(e.target.value)}
+          required
+        />
+
+        <button type="submit">
+          {editingId ? 'Update Product' : 'Add Product'}
+        </button>
+
+        {editingId && (
+          <button type="button" onClick={resetForm}>
+            Cancel
+          </button>
+        )}
+
+      </form>
+
+      {/* Product Inventory */}
+      <h2>Product Inventory</h2>
+
+      <div className="inventory-actions">
+        <button type="button" onClick={exportInventory}>
+          Export to Excel
+        </button>
+      </div>
+
+      <div className="search-box">
+        <input
+          type="text"
+          placeholder="Search by product name or category..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
+
+      <div className="filter-section">
+
+        <label>
+          Filter by Stock Status:
+          <select
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          >
+            <option value="All">All Products</option>
+            <option value="Available">Available</option>
+            <option value="Low Stock">Low Stock</option>
+            <option value="Out of Stock">Out of Stock</option>
+          </select>
+        </label>
+
+        <label>
+          Sort Products By:
+          <select
+            value={sortOption}
+            onChange={(e) => setSortOption(e.target.value)}
+          >
+            <option value="name-asc">Product Name (A-Z)</option>
+            <option value="name-desc">Product Name (Z-A)</option>
+            <option value="quantity-asc">Stock (Low to High)</option>
+            <option value="quantity-desc">Stock (High to Low)</option>
+          </select>
+        </label>
+
+      </div>
+
+      {/* Product Table */}
+      <div className="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Product Name</th>
+              <th>Category</th>
+              <th>Stock</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {loading ? (
+              <tr>
+                <td colSpan="6">Loading products...</td>
+              </tr>
+            ) : error ? (
+              <tr>
+                <td colSpan="6">{error}</td>
+              </tr>
+            ) : displayedProducts.length === 0 ? (
+              <tr>
+                <td colSpan="6">No products found.</td>
+              </tr>
+            ) : (
+              displayedProducts.map((product) => (
+                <tr key={product.id}>
+                  <td>{product.id}</td>
+                  <td>{product.name}</td>
+                  <td>{product.category}</td>
+
+                  <td>
+                    <span
+                      className={`stock-quantity ${getStatusClass(product.quantity)}`}
+                    >
+                      {product.quantity} Units
+                    </span>
+                  </td>
+
+                  <td>
+                    <span
+                      className={`status ${getStatusClass(product.quantity)}`}
+                    >
+                      {getStatus(product.quantity)}
+                    </span>
+                  </td>
+
+                  <td>
+                    <div className="action-buttons">
+
+                      <button
+                        type="button"
+                        onClick={() => editProduct(product)}
+                      >
+                        Edit
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openRestockForm(product)}
+                      >
+                        Restock
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openReduceForm(product)}
+                      >
+                        Reduce Stock
+                      </button>
+
+                      <button
+                        type="button"
+                        className="delete-btn"
+                        onClick={() => deleteProduct(product.id)}
+                      >
+                        Delete
+                      </button>
+
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Restock Form */}
+      {restockingId !== null && (
+        <div className="product-form">
+          <h2>Restock Product</h2>
+
+          <form
+            onSubmit={(e) => {
+              const product = products.find(
+                (item) => item.id === restockingId
+              );
+
+              if (product) restockProduct(e, product);
+            }}
+          >
+            <input
+              type="number"
+              min="1"
+              step="1"
+              placeholder="Enter quantity to add"
+              value={restockQuantity}
+              onChange={(e) => setRestockQuantity(e.target.value)}
+              required
+            />
+
+            <button type="submit">Add Stock</button>
+
+            <button type="button" onClick={cancelRestock}>
+              Cancel
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Reduce Stock Form */}
+      {reducingId !== null && (
+        <div className="product-form">
+          <h2>Reduce Product Stock</h2>
+
+          <form
+            onSubmit={(e) => {
+              const product = products.find(
+                (item) => item.id === reducingId
+              );
+
+              if (product) reduceProductStock(e, product);
+            }}
+          >
+            <input
+              type="number"
+              min="1"
+              step="1"
+              placeholder="Enter quantity to reduce"
+              value={reduceQuantity}
+              onChange={(e) => setReduceQuantity(e.target.value)}
+              required
+            />
+
+            <button type="submit">Reduce Stock</button>
+
+            <button type="button" onClick={cancelReduce}>
+              Cancel
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Inventory Transaction History */}
+      <h2>Inventory Transaction History</h2>
+
+      <div className="inventory-actions">
+        <button
+          type="button"
+          onClick={exportTransactions}
+        >
+          Export Transaction History to Excel
+        </button>
+      </div>
+
+      <div className="table-wrapper">
+        <table>
+          <thead>
+            <tr>
+              <th>Transaction ID</th>
+              <th>Product ID</th>
+              <th>Product Name</th>
+              <th>Transaction Type</th>
+              <th>Quantity Changed</th>
+              <th>Previous Stock</th>
+              <th>New Stock</th>
+              <th>Date &amp; Time</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {transactionLoading ? (
+              <tr>
+                <td colSpan="8">Loading transaction history...</td>
+              </tr>
+            ) : transactionError ? (
+              <tr>
+                <td colSpan="8">{transactionError}</td>
+              </tr>
+            ) : transactions.length === 0 ? (
+              <tr>
+                <td colSpan="8">No transactions available.</td>
+              </tr>
+            ) : (
+              transactions.map((transaction) => (
+                <tr key={transaction.id}>
+                  <td>{transaction.id}</td>
+                  <td>{transaction.productId}</td>
+                  <td>{transaction.productName}</td>
+                  <td>
+                    <strong>{transaction.transactionType}</strong>
+                  </td>
+                  <td>{transaction.quantityChanged} Units</td>
+                  <td>{transaction.previousQuantity} Units</td>
+                  <td>{transaction.newQuantity} Units</td>
+                  <td>{formatDate(transaction.transactionDate)}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+    </div>
+  );
+}
+
+export default App;
+
+/* =================================
+   STEP 27 - PROFESSIONAL SIDEBAR
+================================= */
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 25px;
+}
+
+.app-shell {
+  display: flex;
+  min-height: 100vh;
+  background: #f1f5f9;
+}
+
+/* Sidebar */
+
+.sidebar {
+  width: 255px;
+  min-width: 255px;
+  background: #ffffff;
+  border-right: 1px solid #e2e8f0;
+  padding: 25px 16px;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+}
+
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 8px 30px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.brand-icon {
+  background: #2563eb;
+  color: white;
+  width: 43px;
+  height: 43px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 23px;
+}
+
+.sidebar-brand h2 {
+  font-size: 16px;
+  color: #1e293b;
+  margin: 0;
+}
+
+.sidebar-brand span {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.sidebar-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #94a3b8;
+  margin: 28px 10px 12px;
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nav-link {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  padding: 13px 15px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #475569;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: 0.2s;
+}
+
+.nav-link span {
+  font-size: 17px;
+}
+
+.nav-link:hover {
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.nav-link.active {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.sidebar-footer {
+  margin-top: auto;
+  padding: 18px 10px 5px;
+  border-top: 1px solid #e2e8f0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.sidebar-footer span {
+  color: #16a34a;
+  margin-right: 7px;
+}
+
+.sidebar-footer small {
+  display: block;
+  color: #94a3b8;
+  font-weight: 400;
+  margin-top: 7px;
+}
+
+/* Main content */
+
+.main-content {
+  flex: 1;
+  min-width: 0;
+  padding: 25px 30px;
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+  background: #ffffff;
+  padding: 22px 25px;
+  border-radius: 12px;
+  margin-bottom: 28px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+
+.topbar h1 {
+  font-size: 24px;
+  color: #1e293b;
+  margin: 0 0 6px;
+}
+
+.topbar p {
+  color: #64748b;
+  font-size: 13px;
+  margin: 0;
+}
+
+.topbar-status {
+  color: #15803d;
+  background: #dcfce7;
+  padding: 9px 13px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.online-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: #16a34a;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+
+.content-section {
+  background: #ffffff;
+  padding: 25px;
+  margin-bottom: 28px;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  scroll-margin-top: 20px;
+}
+
+.section-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 22px;
+}
+
+.section-heading h2 {
+  color: #1e293b;
+  font-size: 22px;
+  margin: 0 0 6px;
+}
+
+.section-heading p {
+  color: #64748b;
+  font-size: 13px;
+  margin: 0;
+}
+
+.subsection-title {
+  margin-top: 28px;
+  margin-bottom: 16px;
+  color: #1e293b;
+  font-size: 18px;
+}
+
+.content-section .dashboard {
+  margin-bottom: 25px;
+}
+
+.content-section .analytics-grid {
+  margin-top: 20px;
+}
+
+.content-section .product-form {
+  margin-bottom: 25px;
+}
+
+.content-section .table-wrapper {
+  margin-bottom: 20px;
+}
+
+.action-buttons {
+  min-width: 240px;
+}
+
+.action-buttons button {
+  margin: 3px;
+}
+
+.dashboard-footer {
+  text-align: center;
+  padding: 20px 10px;
+  color: #64748b;
+  font-size: 12px;
+}
+
+/* Responsive layout */
+
+@media (max-width: 900px) {
+  .sidebar {
+    width: 210px;
+    min-width: 210px;
+  }
+
+  .main-content {
+    padding: 18px;
+  }
+}
+
+@media (max-width: 650px) {
+  .app-shell {
+    flex-direction: column;
+  }
+
+  .sidebar {
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    min-height: 0;
+    position: relative;
+    padding: 14px;
+  }
+
+  .sidebar-brand {
+    padding-bottom: 12px;
+  }
+
+  .sidebar-label {
+    margin-top: 15px;
+  }
+
+  .sidebar-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .nav-link {
+    width: auto;
+    flex: 1 1 40%;
+    justify-content: center;
+    padding: 10px 7px;
+    font-size: 12px;
+  }
+
+  .sidebar-footer {
+    display: none;
+  }
+
+  .main-content {
+    padding: 12px;
+  }
+
+  .topbar {
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 18px;
+  }
+
+  .topbar h1 {
+    font-size: 20px;
+  }
+
+  .content-section {
+    padding: 15px;
+  }
+
+  .section-heading h2 {
+    font-size: 19px;
+  }
+
+  .action-buttons {
+    min-width: 180px;
+  }
+}
+
+/* Step 27.4 - Modern Dashboard Statistics Cards */
+
+.content-section .dashboard {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 20px;
+  margin-top: 20px;
+}
+
+.content-section .dashboard .card {
+  position: relative;
+  overflow: hidden;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-left: 5px solid #2563eb;
+  border-radius: 12px;
+  padding: 22px;
+  min-height: 145px;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.content-section .dashboard .card:hover {
+  transform: translateY(-5px);
+  box-shadow: 0 9px 20px rgba(15, 23, 42, 0.12);
+}
+
+.content-section .dashboard .card:nth-child(1) {
+  border-left-color: #2563eb;
+}
+
+.content-section .dashboard .card:nth-child(2) {
+  border-left-color: #16a34a;
+}
+
+.content-section .dashboard .card:nth-child(3) {
+  border-left-color: #f59e0b;
+}
+
+.content-section .dashboard .card:nth-child(4) {
+  border-left-color: #dc2626;
+}
+
+.content-section .dashboard .card:nth-child(5) {
+  border-left-color: #7c3aed;
+}
+
+.content-section .dashboard .card h3 {
+  font-size: 14px;
+  font-weight: 600;
+  color: #64748b;
+  margin-bottom: 14px;
+}
+
+.content-section .dashboard .card h2 {
+  font-size: 32px;
+  font-weight: 700;
+  color: #1e293b;
+  margin-bottom: 8px;
+}
+
+.content-section .dashboard .card p {
+  font-size: 12px;
+  color: #94a3b8;
+  margin: 0;
+}
+
+@media (max-width: 650px) {
+  .content-section .dashboard {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .content-section .dashboard .card {
+    padding: 16px;
+    min-height: 125px;
+  }
+
+  .content-section .dashboard .card h2 {
+    font-size: 26px;
+  }
+}
+
+@media (max-width: 380px) {
+  .content-section .dashboard {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Step 27.5 - Modern Inventory Table */
+
+.table-wrapper {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  margin-top: 18px;
+}
+
+.table-wrapper table {
+  width: 100%;
+  min-width: 750px;
+  border-collapse: collapse;
+  background: #ffffff;
+}
+
+.table-wrapper table thead {
+  background: #eff6ff;
+}
+
+.table-wrapper table th {
+  padding: 15px 16px;
+  color: #1e40af;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  border-bottom: 1px solid #dbeafe;
+  white-space: nowrap;
+}
+
+.table-wrapper table td {
+  padding: 15px 16px;
+  color: #475569;
+  font-size: 13px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+
+.table-wrapper table tbody tr {
+  transition: background 0.2s ease;
+}
+
+.table-wrapper table tbody tr:hover {
+  background: #f8fafc;
+}
+
+.table-wrapper table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.table-wrapper .status {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 11px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.table-wrapper .action-buttons button {
+  border: none;
+  border-radius: 6px;
+  padding: 8px 11px;
+  margin: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s ease;
+}
+
+.table-wrapper .action-buttons button:hover {
+  transform: translateY(-2px);
+  opacity: 0.9;
+}
+
+@media (max-width: 650px) {
+  .table-wrapper {
+    border-radius: 8px;
+  }
+
+  .table-wrapper table th,
+  .table-wrapper table td {
+    padding: 12px;
+  }
+}
+
+/* Step 27.6 - Search, Filter and Sort UI */
+
+.search-box,
+.filter-section {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 18px 0;
+}
+
+.search-box input,
+.filter-section select {
+  min-height: 42px;
+  padding: 10px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.search-box input {
+  flex: 1;
+  min-width: 200px;
+}
+
+.search-box input:focus,
+.filter-section select:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.search-box input::placeholder {
+  color: #94a3b8;
+}
+
+.filter-section select {
+  min-width: 170px;
+  cursor: pointer;
+}
+
+.search-box button,
+.filter-section button {
+  min-height: 42px;
+  padding: 10px 16px;
+  border: none;
+  border-radius: 8px;
+  background: #2563eb;
+  color: white;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.search-box button:hover,
+.filter-section button:hover {
+  background: #1d4ed8;
+}
+
+@media (max-width: 650px) {
+  .search-box,
+  .filter-section {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .search-box input,
+  .filter-section select {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+/* Step 27.7 - Professional Product Form */
+
+.product-form {
+  background: #f8fafc;
+  padding: 24px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  margin-bottom: 25px;
+}
+
+.product-form input,
+.product-form select {
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 14px;
+  margin-bottom: 15px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 14px;
+  outline: none;
+  transition: 0.2s ease;
+}
+
+.product-form input:focus,
+.product-form select:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.product-form input::placeholder {
+  color: #94a3b8;
+}
+
+.product-form button {
+  padding: 11px 20px;
+  border: none;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s ease;
+}
+
+.product-form button:hover {
+  background: #1d4ed8;
+  transform: translateY(-2px);
+}
+
+.product-form button:active {
+  transform: translateY(0);
+}
+
+@media (max-width: 650px) {
+  .product-form {
+    padding: 16px;
+  }
+
+  .product-form button {
+    width: 100%;
+  }
+}
+
+/* Step 27.8 - Restock and Reduce Stock Forms */
+
+.stock-action-form {
+  padding: 20px;
+  margin: 15px 0;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.stock-action-form input {
+  width: 100%;
+  max-width: 300px;
+  min-height: 43px;
+  padding: 10px 13px;
+  margin: 10px 10px 10px 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  outline: none;
+  font-size: 14px;
+}
+
+.stock-action-form input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.stock-action-form button {
+  padding: 10px 17px;
+  margin: 5px;
+  border: none;
+  border-radius: 7px;
+  color: white;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s ease;
+}
+
+.stock-action-form button:hover {
+  transform: translateY(-2px);
+  opacity: 0.9;
+}
+
+@media (max-width: 650px) {
+  .stock-action-form input {
+    max-width: 100%;
+    margin-right: 0;
+  }
+
+  .stock-action-form button {
+    margin: 5px 3px;
+  }
+}
+
+/* =====================================================
+   SMART INVENTORY MANAGEMENT
+   COMPLETE PROFESSIONAL UI ENHANCEMENT PACK
+   ===================================================== */
+
+/* 1. GLOBAL STYLING */
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 25px;
+}
+
+body {
+  background: #f1f5f9;
+  color: #334155;
+  font-family: "Segoe UI", Arial, sans-serif;
+}
+
+button {
+  transition: all 0.2s ease;
+}
+
+button:hover {
+  transform: translateY(-2px);
+}
+
+button:active {
+  transform: translateY(0);
+}
+
+/* 2. MAIN APPLICATION LAYOUT */
+
+.app-shell {
+  display: flex;
+  min-height: 100vh;
+  background: #f1f5f9;
+}
+
+.main-content {
+  flex: 1;
+  min-width: 0;
+  padding: 25px 30px;
+}
+
+/* 3. SIDEBAR */
+
+.sidebar {
+  width: 255px;
+  min-width: 255px;
+  background: #ffffff;
+  border-right: 1px solid #e2e8f0;
+  padding: 25px 16px;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+}
+
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 8px 30px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.brand-icon {
+  background: #2563eb;
+  color: white;
+  width: 43px;
+  height: 43px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 23px;
+}
+
+.sidebar-brand h2 {
+  font-size: 16px;
+  color: #1e293b;
+  margin: 0;
+}
+
+.sidebar-brand span {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.sidebar-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #94a3b8;
+  margin: 28px 10px 12px;
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nav-link {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  padding: 13px 15px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #475569;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nav-link span {
+  font-size: 17px;
+}
+
+.nav-link:hover {
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+.nav-link.active {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.sidebar-footer {
+  margin-top: auto;
+  padding: 18px 10px 5px;
+  border-top: 1px solid #e2e8f0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.sidebar-footer span {
+  color: #16a34a;
+  margin-right: 7px;
+}
+
+.sidebar-footer small {
+  display: block;
+  color: #94a3b8;
+  font-weight: 400;
+  margin-top: 7px;
+}
+
+/* 4. TOPBAR */
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+  background: #ffffff;
+  padding: 22px 25px;
+  border-radius: 12px;
+  margin-bottom: 28px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+
+.topbar h1 {
+  font-size: 24px;
+  color: #1e293b;
+  margin: 0 0 6px;
+}
+
+.topbar p {
+  color: #64748b;
+  font-size: 13px;
+  margin: 0;
+}
+
+.topbar-status {
+  color: #15803d;
+  background: #dcfce7;
+  padding: 9px 13px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.online-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: #16a34a;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+
+/* 5. CONTENT SECTIONS */
+
+.content-section {
+  background: #ffffff;
+  padding: 25px;
+  margin-bottom: 28px;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  scroll-margin-top: 20px;
+}
+
+.section-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 22px;
+}
+
+.section-heading h2 {
+  color: #1e293b;
+  font-size: 22px;
+  margin: 0 0 6px;
+}
+
+.section-heading p {
+  color: #64748b;
+  font-size: 13px;
+  margin: 0;
+}
+
+.subsection-title {
+  margin-top: 28px;
+  margin-bottom: 16px;
+  color: #1e293b;
+  font-size: 18px;
+}
+
+/* 6. DASHBOARD STATISTICS CARDS */
+
+.content-section .dashboard {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 20px;
+  margin: 20px 0 25px;
+}
+
+.content-section .dashboard .card {
+  position: relative;
+  overflow: hidden;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-left: 5px solid #2563eb;
+  border-radius: 12px;
+  padding: 22px;
+  min-height: 145px;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.content-section .dashboard .card:hover {
+  transform: translateY(-5px);
+  box-shadow: 0 9px 20px rgba(15, 23, 42, 0.12);
+}
+
+.content-section .dashboard .card:nth-child(1) {
+  border-left-color: #2563eb;
+}
+
+.content-section .dashboard .card:nth-child(2) {
+  border-left-color: #16a34a;
+}
+
+.content-section .dashboard .card:nth-child(3) {
+  border-left-color: #f59e0b;
+}
+
+.content-section .dashboard .card:nth-child(4) {
+  border-left-color: #dc2626;
+}
+
+.content-section .dashboard .card:nth-child(5) {
+  border-left-color: #7c3aed;
+}
+
+.content-section .dashboard .card h3 {
+  font-size: 14px;
+  font-weight: 600;
+  color: #64748b;
+  margin-bottom: 14px;
+}
+
+.content-section .dashboard .card h2 {
+  font-size: 32px;
+  font-weight: 700;
+  color: #1e293b;
+  margin-bottom: 8px;
+}
+
+.content-section .dashboard .card p {
+  font-size: 12px;
+  color: #94a3b8;
+  margin: 0;
+}
+
+/* 7. PRODUCT FORM */
+
+.product-form {
+  background: #f8fafc;
+  padding: 24px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  margin-bottom: 25px;
+}
+
+.product-form input,
+.product-form select {
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 14px;
+  margin-bottom: 15px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 14px;
+  outline: none;
+}
+
+.product-form input:focus,
+.product-form select:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.product-form input::placeholder {
+  color: #94a3b8;
+}
+
+.product-form button {
+  padding: 11px 20px;
+  border: none;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.product-form button:hover {
+  background: #1d4ed8;
+}
+
+/* 8. SEARCH, FILTER AND SORT */
+
+.search-box,
+.filter-section {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 18px 0;
+}
+
+.search-box input,
+.filter-section select {
+  min-height: 42px;
+  padding: 10px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  outline: none;
+}
+
+.search-box input {
+  flex: 1;
+  min-width: 200px;
+}
+
+.search-box input:focus,
+.filter-section select:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.filter-section select {
+  min-width: 170px;
+  cursor: pointer;
+}
+
+.search-box input::placeholder {
+  color: #94a3b8;
+}
+
+/* 9. TABLE DESIGN */
+
+.table-wrapper {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  margin-top: 18px;
+}
+
+.table-wrapper table {
+  width: 100%;
+  min-width: 750px;
+  border-collapse: collapse;
+  background: #ffffff;
+}
+
+.table-wrapper table thead {
+  background: #eff6ff;
+}
+
+.table-wrapper table th {
+  padding: 15px 16px;
+  color: #1e40af;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  border-bottom: 1px solid #dbeafe;
+  white-space: nowrap;
+}
+
+.table-wrapper table td {
+  padding: 15px 16px;
+  color: #475569;
+  font-size: 13px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+
+.table-wrapper table tbody tr {
+  transition: background 0.2s ease;
+}
+
+.table-wrapper table tbody tr:hover {
+  background: #f8fafc;
+}
+
+.table-wrapper table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* 10. STOCK STATUS BADGES */
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 11px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.available {
+  color: #166534;
+  background: #dcfce7;
+}
+
+.low-stock {
+  color: #92400e;
+  background: #fef3c7;
+}
+
+.out-of-stock {
+  color: #991b1b;
+  background: #fee2e2;
+}
+
+.stock-quantity {
+  display: inline-block;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-weight: 700;
+}
+
+/* 11. ACTION BUTTONS */
+
+.action-buttons {
+  min-width: 240px;
+}
+
+.action-buttons button {
+  border: none;
+  border-radius: 6px;
+  padding: 8px 11px;
+  margin: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.action-buttons button:hover {
+  transform: translateY(-2px);
+  opacity: 0.9;
+}
+
+.delete-btn {
+  background: #dc2626;
+  color: white;
+}
+
+/* 12. RESTOCK AND REDUCE STOCK */
+
+.stock-action-form {
+  padding: 20px;
+  margin: 15px 0;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.stock-action-form input {
+  width: 100%;
+  max-width: 300px;
+  min-height: 43px;
+  padding: 10px 13px;
+  margin: 10px 10px 10px 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  outline: none;
+  font-size: 14px;
+}
+
+.stock-action-form input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.stock-action-form button {
+  padding: 10px 17px;
+  margin: 5px;
+  border: none;
+  border-radius: 7px;
+  color: white;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* 13. INVENTORY ALERTS */
+
+.alerts-container {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 25px;
+}
+
+.alert-success,
+.alert-warning,
+.alert-danger {
+  padding: 15px 18px;
+  border-radius: 9px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.alert-success {
+  color: #166534;
+  background: #dcfce7;
+  border-left: 5px solid #16a34a;
+}
+
+.alert-warning {
+  color: #92400e;
+  background: #fef3c7;
+  border-left: 5px solid #f59e0b;
+}
+
+.alert-danger {
+  color: #991b1b;
+  background: #fee2e2;
+  border-left: 5px solid #dc2626;
+}
+
+/* 14. ANALYTICS CHARTS */
+
+.analytics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+  margin: 20px 0 30px;
+}
+
+.analytics-card {
+  background: #ffffff;
+  padding: 22px;
+  border-radius: 12px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.08);
+  border: 1px solid #e5e7eb;
+  min-width: 0;
+}
+
+.analytics-card h3 {
+  font-size: 17px;
+  margin-bottom: 20px;
+  color: #1e293b;
+}
+
+.analytics-card p {
+  color: #64748b;
+  padding: 20px 0;
+}
+
+/* 15. TRANSACTION HISTORY */
+
+.transaction-section {
+  margin-top: 20px;
+}
+
+.transaction-section h2 {
+  color: #1e293b;
+  margin-bottom: 18px;
+}
+
+.transaction-section .table-wrapper {
+  border-radius: 10px;
+  overflow-x: auto;
+}
+
+.transaction-section table {
+  width: 100%;
+  min-width: 750px;
+  border-collapse: collapse;
+}
+
+.transaction-section thead {
+  background: #eff6ff;
+}
+
+.transaction-section th {
+  padding: 15px;
+  color: #1e40af;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.transaction-section td {
+  padding: 14px 15px;
+  color: #475569;
+  font-size: 13px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.transaction-section tbody tr:hover {
+  background: #f8fafc;
+}
+
+.transaction-section tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* 16. EXPORT BUTTONS */
+
+.inventory-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 15px;
+}
+
+.inventory-actions button {
+  background: #16a34a;
+  color: white;
+  border: none;
+  padding: 11px 18px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.inventory-actions button:hover {
+  background: #15803d;
+}
+
+/* 17. FOOTER */
+
+.dashboard-footer {
+  text-align: center;
+  padding: 20px 10px;
+  color: #64748b;
+  font-size: 12px;
+}
+
+/* 18. RESPONSIVE DESIGN */
+
+@media (max-width: 900px) {
+  .sidebar {
+    width: 210px;
+    min-width: 210px;
+  }
+
+  .main-content {
+    padding: 18px;
+  }
+}
+
+@media (max-width: 768px) {
+  .analytics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .analytics-card {
+    padding: 15px;
+  }
+}
+
+@media (max-width: 650px) {
+  .app-shell {
+    flex-direction: column;
+  }
+
+  .sidebar {
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    min-height: 0;
+    position: relative;
+    padding: 14px;
+  }
+
+  .sidebar-brand {
+    padding-bottom: 12px;
+  }
+
+  .sidebar-label {
+    margin-top: 15px;
+  }
+
+  .sidebar-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .nav-link {
+    width: auto;
+    flex: 1 1 40%;
+    justify-content: center;
+    padding: 10px 7px;
+    font-size: 12px;
+  }
+
+  .sidebar-footer {
+    display: none;
+  }
+
+  .main-content {
+    padding: 12px;
+  }
+
+  .topbar {
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 18px;
+  }
+
+  .topbar h1 {
+    font-size: 20px;
+  }
+
+  .content-section {
+    padding: 15px;
+  }
+
+  .section-heading h2 {
+    font-size: 19px;
+  }
+
+  .content-section .dashboard {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .content-section .dashboard .card {
+    padding: 16px;
+    min-height: 125px;
+  }
+
+  .content-section .dashboard .card h2 {
+    font-size: 26px;
+  }
+
+  .search-box,
+  .filter-section {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .search-box input,
+  .filter-section select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .product-form {
+    padding: 16px;
+  }
+
+  .product-form button {
+    width: 100%;
+  }
+
+  .stock-action-form input {
+    max-width: 100%;
+    margin-right: 0;
+  }
+
+  .inventory-actions {
+    justify-content: flex-start;
+  }
+
+  .action-buttons {
+    min-width: 180px;
+  }
+}
+
+@media (max-width: 380px) {
+  .content-section .dashboard {
+    grid-template-columns: 1fr;
+  }
+}
